@@ -2,29 +2,37 @@
 using BepInEx.Configuration;
 using HarmonyLib;
 using System;
+using System.Collections.Generic;
+using System.Reflection.Emit;
 using UnityEngine;
 using UnityEngine.Audio;
 
 namespace AutoPlayMod
 {
-    [BepInPlugin("com.cownow.autoplay", "AutoPlay", "1.0.0")]
+    [BepInPlugin("com.cownow.autoplay", "AutoPlay", "1.2.0")]
     public class AutoPlay : BaseUnityPlugin
     {
-        private ConfigEntry<KeyCode> configToggleKey;
-        private ConfigEntry<bool> configPlaySoundFeedback;
-        private ConfigEntry<bool> configModEnabled;
+        public static AutoPlay Instance { get; private set; }
+        public ConfigEntry<KeyCode> configToggleKey;
+        public ConfigEntry<bool> configPlaySoundFeedback;
+        public ConfigEntry<bool> configModEnabled;
+        public ConfigEntry<bool> configAllPerfect;
+
 
         private void Awake()
         {
             var harmony = new Harmony("com.cownow.autoplay");
-            harmony.PatchAll();
 
+            Instance = this;
             configToggleKey = Config.Bind("General", "ToggleKey", KeyCode.F8, "Autoplay Toggle Key");
             configPlaySoundFeedback = Config.Bind("General", "PlaySoundFeedback", true, "Play sound feedback when autoplay is toggled");
             configModEnabled = Config.Bind("General", "ModEnabled", true, "Enable or disable the AutoPlay mod");
+            configAllPerfect = Config.Bind("Mod Settings", "NoMargin", false, "Remove hit margins");
+
+            harmony.PatchAll();
 
             Logger.LogInfo("========================================");
-            Logger.LogInfo("Auto Play Mod v1.0.0");
+            Logger.LogInfo("Auto Play Mod v1.2.1");
             Logger.LogInfo("Auto play songs but normally score");
             Logger.LogInfo("                --by CowNow");
             Logger.LogInfo("========================================");
@@ -34,9 +42,10 @@ namespace AutoPlayMod
     public class AutoPlayMod
     {
         // Mod Configuration
-        private static KeyCode toggleKey = KeyCode.F8;
-        private static bool modEnabled = true;
-        private static bool playSoundFeedback = true;
+        private static KeyCode toggleKey = AutoPlay.Instance.configToggleKey.Value;
+        private static bool modEnabled = AutoPlay.Instance.configModEnabled.Value;
+        private static bool playSoundFeedback = AutoPlay.Instance.configPlaySoundFeedback.Value;
+        private static bool allPerfect = AutoPlay.Instance.configAllPerfect.Value;
 
         private static string customAutoPlayText = "AutoPlay (Mod)";
 
@@ -91,7 +100,7 @@ namespace AutoPlayMod
             {
                 if (!modEnabled || !customAutoPlayEnabled) return true;
 
-                if (hit == HitMargin.Auto) hit = HitMargin.Perfect;
+                if (hit == HitMargin.Auto) hit = HitMargin.XPerfect;
 
                 return true;
             }
@@ -103,6 +112,8 @@ namespace AutoPlayMod
             public static void Prefix(scrPlanet __instance)
             {
                 if (!modEnabled || !customAutoPlayEnabled) return;
+
+                if (!allPerfect) return;
 
                 scrFloor currentFloor = __instance.currfloor;
 
@@ -154,7 +165,7 @@ namespace AutoPlayMod
 
                     if (chosenPlanet != null && chosenPlanet.AutoShouldHitNow())
                     {
-                        __instance.Hit(isAuto: false);
+                        __instance.Hit(null, isAuto: false);
                         Debug.Log("[AutoPlayMod] Hit!");
                     }
                 }
@@ -186,6 +197,50 @@ namespace AutoPlayMod
                     }
                 }
             }
+        }
+
+        [HarmonyPatch(typeof(scrPlanet), "AutoShouldHitNow")]
+        public class HitCheck
+        {
+            private static readonly System.Random _rng = new System.Random();
+            public static float GetRandomOffset()
+            {
+                lock (_rng)
+                {
+                    // NextDouble → [0,1)
+                    return (float)(0.5 + _rng.NextDouble() * 6.5);
+                }
+            }
+
+            public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+            {
+                var codes = new List<CodeInstruction>(instructions);
+                bool found = false;
+                var randMethod = AccessTools.Method(typeof(HitCheck), nameof(GetRandomOffset));
+
+                for (int i = 0; i < codes.Count; i++)
+                {
+                    var ci = codes[i];
+                    if (!found && ci.LoadsConstant(0.5f))
+                    {
+                        found = true;
+                        // found at GetAdjustedAngleBoundaryInDeg()
+                        //
+                        // XPerfect = Math.Max(12.5, scrMisc.TimeToAngleInRad(0.01666666753590107, bpmTimesSpeed, 1.0, false) * 57.295780181884766);
+                        ci.opcode = OpCodes.Call;
+                        ci.operand = randMethod;
+                        break;
+                    }
+                }
+
+                if (!found)
+                {
+                    Debug.LogError("[AutoPlayMod] Failed to patch tick.");
+                }
+                return codes;
+            }
+
+
         }
     }
 }
